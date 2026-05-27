@@ -1,0 +1,152 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: event-pipeline
+
+---
+# 민감 정보 (base64 인코딩 필요 - 실제 배포 시 Sealed Secrets 또는 External Secrets 권장)
+# echo -n "your_password" | base64
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: event-pipeline
+type: Opaque
+data:
+  postgres-user: dXNlcg==         # user
+  postgres-password: cGFzc3dvcmQ= # password
+  postgres-db: ZXZlbnRfc3RvcmU=   # event_store
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  namespace: event-pipeline
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-sql
+  namespace: event-pipeline
+data:
+  init.sql: |
+    CREATE TABLE IF NOT EXISTS event_logs (
+        id          BIGSERIAL PRIMARY KEY,
+        event_id    UUID        NOT NULL,
+        user_id     VARCHAR(64) NOT NULL,
+        event_type  VARCHAR(32) NOT NULL CHECK (event_type IN ('click','purchase','error','page_view')),
+        event_time  TIMESTAMPTZ NOT NULL,
+        ingested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        attributes  JSONB       NOT NULL,
+        CONSTRAINT uq_event_id UNIQUE (event_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_event_logs_event_time
+        ON event_logs (event_time DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_event_logs_type_time
+        ON event_logs (event_type, event_time DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_event_logs_attributes
+        ON event_logs USING GIN (attributes);
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: event-pipeline
+  labels:
+    app: postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: postgres-user
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: postgres-password
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: postgres-db
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - user
+                - -d
+                - event_store
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - user
+                - -d
+                - event_store
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: postgres-pvc
+        - name: init-sql
+          configMap:
+            name: postgres-init-sql
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-service
+  namespace: event-pipeline
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+  type: ClusterIP

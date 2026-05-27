@@ -1,0 +1,76 @@
+services:
+  postgres-db:
+    image: postgres:15-alpine
+    container_name: event_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: ${POSTGRES_DB:-event_store}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-user} -d ${POSTGRES_DB:-event_store}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  event-generator:
+    build: .
+    container_name: event_generator
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST:-postgres-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:-user}
+      DB_PASSWORD: ${DB_PASSWORD:-password}
+      DB_NAME: ${DB_NAME:-event_store}
+      ERROR_RATE: ${ERROR_RATE:-0.08}
+      ERROR_PROFILE: ${ERROR_PROFILE:-uniform}
+      ERROR_RATE_BASE: ${ERROR_RATE_BASE:-0.08}
+      ERROR_RATE_PEAK: ${ERROR_RATE_PEAK:-0.25}
+      ERROR_PEAK_WINDOWS: ${ERROR_PEAK_WINDOWS:-09-11,20-22}
+      BURST_CHANCE: ${BURST_CHANCE:-0.03}
+      BURST_DURATION_MIN_SECONDS: ${BURST_DURATION_MIN_SECONDS:-30}
+      BURST_DURATION_MAX_SECONDS: ${BURST_DURATION_MAX_SECONDS:-120}
+      BURST_ERROR_RATE: ${BURST_ERROR_RATE:-0.4}
+      ERROR_CATEGORY_WEIGHTS: ${ERROR_CATEGORY_WEIGHTS:-auth:60,payment:25,network:10,resource:5}
+      GENERATION_MODE: ${GENERATION_MODE:-stream}
+      BACKFILL_DAYS: ${BACKFILL_DAYS:-7}
+      BACKFILL_EVENTS_PER_DAY: ${BACKFILL_EVENTS_PER_DAY:-1500}
+      BACKFILL_TOTAL_EVENTS: ${BACKFILL_TOTAL_EVENTS:-0}
+      BACKFILL_SLEEP_SECONDS: ${BACKFILL_SLEEP_SECONDS:-0}
+      EVENT_INTERVAL_SECONDS: ${EVENT_INTERVAL_SECONDS:-1}
+      DB_RETRY_BASE_DELAY_SECONDS: ${DB_RETRY_BASE_DELAY_SECONDS:-1}
+      DB_RETRY_MAX_DELAY_SECONDS: ${DB_RETRY_MAX_DELAY_SECONDS:-30}
+      DB_RETRY_JITTER_SECONDS: ${DB_RETRY_JITTER_SECONDS:-0.2}
+
+  grafana:
+    image: grafana/grafana-oss:11.1.0
+    container_name: event_grafana
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GRAFANA_POSTGRES_HOST: ${GRAFANA_POSTGRES_HOST:-postgres-db}
+      GRAFANA_POSTGRES_PORT: ${GRAFANA_POSTGRES_PORT:-5432}
+      GRAFANA_POSTGRES_DB: ${GRAFANA_POSTGRES_DB:-event_store}
+      GRAFANA_POSTGRES_USER: ${GRAFANA_POSTGRES_USER:-user}
+      GRAFANA_POSTGRES_PASSWORD: ${GRAFANA_POSTGRES_PASSWORD:-password}
+      ERROR_RATE_ALERT_THRESHOLD: ${ERROR_RATE_ALERT_THRESHOLD:-10}
+      ERROR_RATE_ALERT_FOR: ${ERROR_RATE_ALERT_FOR:-5m}
+    volumes:
+      - grafana-storage:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+
+volumes:
+  pgdata:
+  grafana-storage:

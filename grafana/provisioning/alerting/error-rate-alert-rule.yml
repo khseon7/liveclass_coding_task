@@ -1,0 +1,80 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: EventPipelineAlerts
+    folder: Event Pipeline
+    interval: 1m
+    rules:
+      - uid: eventpipeline-high-error-rate
+        title: High Error Rate
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: eventstore-postgres
+            model:
+              datasource:
+                type: postgres
+                uid: eventstore-postgres
+              editorMode: code
+              format: table
+              intervalMs: 1000
+              maxDataPoints: 43200
+              rawQuery: true
+              rawSql: |
+                SELECT
+                  EXTRACT(EPOCH FROM NOW())::bigint * 1000 AS "time",
+                  COALESCE(
+                    ROUND(
+                      COUNT(*) FILTER (WHERE event_type = 'error')::NUMERIC
+                      / NULLIF(COUNT(*), 0) * 100,
+                      2
+                    ),
+                    0
+                  ) AS error_rate
+                FROM event_logs
+                WHERE event_time >= NOW() - INTERVAL '5 minutes';
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 0
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 0
+              to: 0
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B > ${ERROR_RATE_ALERT_THRESHOLD}
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: math
+        noDataState: NoData
+        execErrState: Error
+        for: ${ERROR_RATE_ALERT_FOR}
+        annotations:
+          summary: Error rate exceeded threshold for sustained period.
+          description: |
+            error_rate(5m) > ${ERROR_RATE_ALERT_THRESHOLD}% for ${ERROR_RATE_ALERT_FOR}
+        labels:
+          severity: warning
+          service: event-pipeline
+        isPaused: false
